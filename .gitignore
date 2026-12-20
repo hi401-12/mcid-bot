@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars*
+worker-configuration.d.ts
+*.log
+*.sqlite*
+.DS_Store
