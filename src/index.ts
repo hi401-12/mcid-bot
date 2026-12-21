@@ -1,3 +1,4 @@
+import { helpResponse } from "./help.ts";
 import { execute } from "./commands.ts";
 import type { Interaction } from "./model.ts";
 
@@ -70,6 +71,7 @@ export default {
       return new Response("Bad Request", { status: 400 });
     if (!i.guild_id || !i.member?.user?.id)
       return Response.json({ type: 4, data: { flags: 64, content: "サーバー内で実行してください。" } });
+    if (i.data.name === "help") return helpResponse(i.member.permissions);
     const isPublic = ["mcid", "whois"].includes(i.data.name);
     ctx.waitUntil(finish(env.DB, i));
     return Response.json({ type: 5, data: isPublic ? {} : { flags: 64 } });

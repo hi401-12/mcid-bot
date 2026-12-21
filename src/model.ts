@@ -9,6 +9,10 @@ export type Interaction = {
   member?: { user?: { id: string }; permissions?: string };
   data?: { name: string; options?: { name: string; value: string }[] };
 };
+// サーバー管理（32）または管理者（8）
+export function canManageGuild(permissions?: string): boolean {
+  return !!permissions && /^\d+$/.test(permissions) && (BigInt(permissions) & (32n | 8n)) !== 0n;
+}
 export const failure = "確認に失敗しました。しばらくしてからもう一度試してください。";
 export function validName(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= 64

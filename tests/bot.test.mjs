@@ -195,14 +195,51 @@ test("キャッシュと10秒の共通上限、版ごとの日次上限",async()
     assert.equal(await reserve(db,e,now+86410001),true);
   }
 });
-test("Discordに6コマンドを登録。サーバー限定・権限・必須項目を確認",async()=>{
+test("Discordに7コマンドを登録。サーバー限定・権限・必須項目を確認",async()=>{
   const defs=definitions(true);
-  assert.equal(defs.length,6); assert.ok(defs.every(d=>d.contexts[0]===0));
-  assert.equal(defs[5].default_member_permissions,"32");
+  assert.equal(defs.length,7); assert.ok(defs.every(d=>d.contexts[0]===0));
+  assert.equal(defs.find(d=>d.name==="admin_unregister").default_member_permissions,"32");
+  const help=defs.find(d=>d.name==="help");
+  assert.deepEqual(help.options,[]);
+  assert.equal(help.default_member_permissions,undefined);
   assert.equal(defs[3].options[1].required,false);
   assert.deepEqual(defs[0].options[0].choices.map(c=>c.value),["JE","BE"]);
   api=(url,options)=>{assert.equal(options.method,"POST");assert.equal(url.pathname,"/api/v10/applications/123/guilds/456/commands");
     assert.ok(!("contexts" in JSON.parse(options.body)));return json({})};
   await register({DISCORD_APPLICATION_ID:"123",DISCORD_BOT_TOKEN:"mock",DISCORD_GUILD_ID:"456"});
-  assert.equal(calls.length,6);
+  assert.equal(calls.length,7);
+});
+
+test("/help は署名検証後に本人だけに即時返信し、一般メンバーには管理コマンドを表示しない",async()=>{
+  const i=payload("help");
+  assert.equal((await signed(i,true)).status,401);
+  const ack=await (await signed(i)).json();
+  assert.equal(ack.type,4);
+  assert.equal(ack.data.flags,64);
+  assert.deepEqual(ack.data.allowed_mentions.parse,[]);
+  const embed=ack.data.embeds[0];
+  assert.match(embed.footer.text,/mcprofiles\.me/);
+  const body=embed.fields.map(f=>f.value).join("\n");
+  for (const d of definitions(false).filter(d=>!d.default_member_permissions)) {
+    assert.ok(body.includes("/"+d.name),d.name);
+  }
+  assert.doesNotMatch(body,/admin_unregister/);
+  assert.match(body,/両版とも解除/);
+  assert.match(body,/edition:JE mcid:/);
+  assert.match(body,/user:@メンバー/);
+  assert.equal(calls.length,0);
+  assert.equal((await db.prepare("SELECT count(*) AS n FROM interactions").first()).n,0);
+});
+
+test("/help はサーバー管理と管理者の両方に全コマンドと使い方を表示",async()=>{
+  for(const perms of ["32","8","1099511627808"]){
+    const reply=await (await signed(payload("help",{},"1","11",perms))).json();
+    const embed=reply.data.embeds[0];
+    const content=embed.fields.map(f=>f.value).join("\n");
+    assert.match(content,/\/admin_unregister user:@メンバー edition:JE/);
+    for(const d of definitions(true)) assert.ok(content.includes("/"+d.name),d.name);
+    assert.ok(embed.fields.length<=25 && embed.fields.every(f=>f.name.length<=256 && f.value.length<=1024));
+    assert.ok(JSON.stringify(embed).length<6000);
+    assert.equal(reply.data.flags,64);
+  }
 });

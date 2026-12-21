@@ -101,17 +101,22 @@ test("絞り込みとエスケープ、未導入時は一覧を表示しない",
   finally{installed=true}
 });
 test("CSRF、他サーバー、権限剥奪時の拒否とコマンド同期",async()=>{
-  const {post}=await login();
+  const {post,cookie}=await login();
   assert.equal((await post("/servers/111/sync",{},"https://outside.example")).status,403);
   assert.equal((await post("/servers/111/sync",{csrf:"wrong"})).status,403);
   assert.equal((await post("/servers/222/sync")).status,403);
   permissions="0";assert.equal((await post("/servers/111/sync")).status,403);
   permissions="8";assert.equal(changes.length,0);
   assert.equal((await post("/servers/111/sync")).status,303);
-  assert.equal(changes.length,6);assert.equal(changes.at(-1).default_member_permissions,"32");
+  assert.equal(changes.length,7);
+  assert.equal(changes.find(c=>c.name==="admin_unregister").default_member_permissions,"32");
+  assert.deepEqual(changes.find(c=>c.name==="help").options,[]);
+  const synced=await (await get("/servers/111?done=sync",cookie)).text();
+  assert.match(synced,/7件のコマンドを同期しました/);
+  assert.match(synced,/7 \/ 7/);
 });
 test("登録が変更された場合と別サーバーの解除は拒否し、指定した版だけを解除する",async()=>{
-  const {post}=await login();
+  const {post,cookie}=await login();
   const data={user:"999",edition:"JE",revision:"rev"};
   assert.equal((await post("/servers/222/remove",data)).status,403);
   assert.equal((await post("/servers/111/remove",{...data,revision:"older"})).status,409);

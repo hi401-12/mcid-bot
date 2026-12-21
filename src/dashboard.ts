@@ -1,3 +1,4 @@
+import { canManageGuild } from "./model.ts";
 import { definitions } from "./definitions.mjs";
 import { page, login, errorBox, guildList, invite, manager, type Guild, type Item } from "./views.ts";
 
@@ -59,7 +60,7 @@ async function guilds(session:Session) {
   const res = await discord("/users/@me/guilds?limit=200","Bearer "+session.access);
   if (res.status===401 || res.status===403) throw new Problem(401,"ログインの有効期限が切れました。再度ログインしてください。");
   const list = await (await checked(res)).json<Guild[]>();
-  return list.filter(g=>/^\d+$/.test(g.id) && (g.owner===true || (BigInt(g.permissions || "0") & 40n)!==0n));
+  return list.filter(g=>/^\d+$/.test(g.id) && (g.owner===true || canManageGuild(g.permissions)));
 }
 
 export async function dashboard(req:Request,env:Bindings):Promise<Response>{
@@ -167,7 +168,7 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
       env.DB.prepare(`SELECT mc_name,discord_id,edition,revision,verified ${where}
         ORDER BY name_key,discord_id,edition LIMIT 21 OFFSET ?`).bind(...args,offset)
     ]);
-    return html(manager(guild,session.csrf,count,stats.results[0] as Record<string,number>,
+    return html(manager(guild,session.csrf,count,defs.length,stats.results[0] as Record<string,number>,
       results.results as unknown as Item[],q,edition,offset,url.searchParams.get("done")),session);
   }catch(e){
     const err=e instanceof Problem?e:new Problem(503,"データを取得できませんでした。時間をおいてやり直してください。");

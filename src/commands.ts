@@ -1,4 +1,4 @@
-import { failure, nameKey, validName, type Edition, type Interaction, type Profile, type Registration } from "./model.ts";
+import { canManageGuild, failure, nameKey, validName, type Edition, type Interaction, type Profile, type Registration } from "./model.ts";
 import { lookupProfile } from "./profiles.ts";
 
 const changed = "処理中に登録内容が変わりました。/mcid で確認してからもう一度お試しください。";
@@ -109,8 +109,7 @@ export async function execute(db: D1Database, interaction: Interaction): Promise
     case "admin_unregister": {
       let target = caller;
       if (data.name === "admin_unregister") {
-        const permissions = BigInt(member?.permissions ?? "0");
-        if ((permissions & (32n | 8n)) === 0n) return "「サーバー管理」権限が必要です。";
+        if (!canManageGuild(member?.permissions)) return "「サーバー管理」権限が必要です。";
         if (!user || !/^\d+$/.test(user)) return "解除するユーザーを指定してください。";
         target = user;
       }

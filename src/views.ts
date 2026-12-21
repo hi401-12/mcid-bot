@@ -88,15 +88,15 @@ export function invite(g:Guild,app:string){
   const link="https://discord.com/oauth2/authorize?"+new URLSearchParams({client_id:app,scope:"bot applications.commands",guild_id:g.id,disable_guild_select:"true",permissions:"3072",integration_type:"0"});
   return `${heading(g)}<section class="panel"><h2>Botをサーバーに追加</h2><p>このサーバーのコマンドを取得できません。Botを招待するか、インストール設定を確認してください。</p><a class="btn" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Discordで招待する ↗</a> <a class="back" href="/servers/${g.id}">再確認</a></section>`;
 }
-export function manager(g:Guild,csrf:string,count:number,stats:Record<string,number>,rows:Item[],q:string,edition:string,offset:number,done:string|null){
+export function manager(g:Guild,csrf:string,count:number,total:number,stats:Record<string,number>,rows:Item[],q:string,edition:string,offset:number,done:string|null){
   const base="/servers/"+g.id;
   const pager=(step:number)=>base+"?"+new URLSearchParams({q,edition,page:String(offset/20+1+step)});
   const metric=(label:string,n:number,unit:string)=>`<div><small>${label}</small><b>${n}</b> ${unit}</div>`;
   return `${heading(g)}
-    ${done==="sync"&&count===6?'<p class="notice" role="status">6件のコマンドを同期しました。</p>':done==="remove"?'<p class="notice" role="status">登録を1件解除しました。</p>':""}
+    ${done==="sync"&&count===total?`<p class="notice" role="status">${total}件のコマンドを同期しました。</p>`:done==="remove"?'<p class="notice" role="status">登録を1件解除しました。</p>':""}
     <section class="metrics">${metric("登録メンバー",stats.members,"人")}${metric("Java版",stats.java,"件")}${metric("統合版",stats.total-stats.java,"件")}${metric("未確認の統合版",stats.unknown,"件")}</section>
-    <section class="sync"><div><strong>スラッシュコマンド　${count} / 6</strong><small>このサーバーの6コマンドを登録・更新します。</small></div>
-    <form method="post" id="sync" action="${base}/sync">${csrfField(csrf)}<button class="btn">${count===6?"コマンドを更新":"コマンドを登録"}</button></form></section>
+    <section class="sync"><div><strong>スラッシュコマンド　${count} / ${total}</strong><small>このサーバーの${total}コマンドを登録・更新します。</small></div>
+    <form method="post" id="sync" action="${base}/sync">${csrfField(csrf)}<button class="btn">${count>0?"コマンドを更新":"コマンドを登録"}</button></form></section>
     <section class="panel records"><h2>MCID一覧</h2>
     <form class="filters" method="get" action="${base}"><input type="search" name="q" maxlength="64" placeholder="MCID または Discord ID" aria-label="登録を検索" value="${esc(q)}">
     <select name="edition" aria-label="版を絞り込む"><option value="">すべての版</option>${["JE","BE"].map(e=>`<option ${e===edition?"selected":""}>${e}</option>`).join("")}</select>
