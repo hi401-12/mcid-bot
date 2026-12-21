@@ -141,6 +141,7 @@ npm.cmd run commands
 | Cloudflareのアカウントが複数ある | `npx.cmd wrangler whoami` を確認して、PowerShellで `$env:CLOUDFLARE_ACCOUNT_ID="使うアカウントID"` を指定します。 |
 | DiscordでURLを保存できない | URL末尾の `/interactions`、同一アプリのPublic Key、Workerの公開状態を確認します。公開鍵を直すには `npx.cmd wrangler secret put DISCORD_PUBLIC_KEY` を実行します。 |
 | コマンド登録が401、403、404 | 同じアプリのトークンとApplication ID、招待先のサーバーID、Guild Install のスコープを確認します。 |
+| 更新時に「送信元を確認できませんでした」「ログイン情報と画面が一致しません」と出る | 古いタブを閉じ、ダッシュボードのトップから対象サーバーを選び直して「コマンドを更新」を押します。成功すると `7 / 7` と表示されます。 |
 | コマンドが出ない | テスト先サーバーと権限「アプリコマンドを使う」を確認します。グローバル登録は反映まで待ってDiscordを再読み込みします。 |
 | `no such table`、処理に失敗 | `database_id` と `DB` のバインドを確認し、`npm.cmd run db:remote` を実行します。`db:local` はPC内のDB専用です。 |
 | APIの確認失敗、429 | 時間を置いて再試行します。日次上限は日本時間の午前9時にリセットされます。`/mcid` は保存名に戻り、`/whois` は外部APIなしで動作します。 |

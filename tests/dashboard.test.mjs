@@ -100,6 +100,24 @@ test("絞り込みとエスケープ、未導入時は一覧を表示しない",
   try{const invite=await (await get("/servers/111",cookie)).text();assert.match(invite,/guild_id=111/);assert.doesNotMatch(invite,/Another|Foo/)}
   finally{installed=true}
 });
+test("フォームの送信元を同一オリジンだけに伝え、送信元不明の操作を拒否する",async()=>{
+  const {post,cookie}=await login();
+  for(const path of ["/","/servers/111","/servers/111?done=sync"]){
+    const page=await get(path,cookie);
+    assert.equal(page.status,200);
+    assert.equal(page.headers.get("Referrer-Policy"),"same-origin");
+    assert.match(await page.text(),/method="post"/);
+  }
+  for(const path of ["/","/auth/login"]){
+    assert.equal((await get(path)).headers.get("Referrer-Policy"),"no-referrer");
+  }
+  for(const path of ["/servers/111/sync","/servers/111/remove","/logout"]){
+    const rejected=await post(path,{},"null");
+    assert.equal(rejected.status,403);
+    assert.match(await rejected.text(),/送信元を確認できませんでした/);
+  }
+  assert.equal(changes.length,0);
+});
 test("CSRF、他サーバー、権限剥奪時の拒否とコマンド同期",async()=>{
   const {post,cookie}=await login();
   assert.equal((await post("/servers/111/sync",{},"https://outside.example")).status,403);

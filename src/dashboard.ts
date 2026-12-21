@@ -74,6 +74,9 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     "X-Frame-Options":"DENY","Content-Security-Policy":`default-src 'none'; img-src 'self' data: https://cdn.discordapp.com; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
   });
   const html=(content:string,session?:Session,status=200)=>{
+    // no-referrer では通常のフォーム送信でも Origin が null になる。
+    // ログイン後の画面に限り、同一オリジンへの送信時だけ送信元を伝える。
+    if(session) headers.set("Referrer-Policy","same-origin");
     headers.set("Content-Type","text/html; charset=utf-8");
     return new Response(page(content,nonce,session?.csrf),{status,headers});
   };
@@ -119,9 +122,9 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     let form=new URLSearchParams();
     if(action){
       if(req.headers.get("Origin")!==origin || req.headers.get("Content-Type")?.split(";")[0]!=="application/x-www-form-urlencoded" ||
-          Number(req.headers.get("Content-Length"))>4096) throw new Problem(403,"画面を開き直してから操作してください。");
+          Number(req.headers.get("Content-Length"))>4096) throw new Problem(403,"送信元を確認できませんでした。トップからサーバーを選び直して、もう一度操作してください。");
       form=new URLSearchParams(await req.text());
-      if(form.get("csrf")!==session.csrf) throw new Problem(403,"画面を開き直してから操作してください。");
+      if(form.get("csrf")!==session.csrf) throw new Problem(403,"ログイン情報と画面が一致しません。トップからサーバーを選び直してください。");
       if(action==="logout"){ set(cookie(SESSION,"",0));set(cookie(FLOW,"",0));return redirect("/"); }
     }
     // ブラウザの選択値を信用せず、各リクエストでユーザーとアプリ双方の権限を照合。
