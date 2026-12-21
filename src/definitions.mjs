@@ -4,6 +4,7 @@ const mcid = { type: 3, name: "mcid", description: "Minecraftのユーザー名�
   required: true, min_length: 1, max_length: 64 };
 const user = { type: 6, name: "user", description: "対象のDiscordユーザー", required: true };
 export function definitions(global) {
+  /** @type {[string, string, (typeof user | typeof mcid | ReturnType<typeof edition>)[]][]} */
   const entries = [
     ["register", "自分のMCIDを登録します。登録後はサーバー内で検索できます", [edition(true), mcid]],
     ["edit", "登録済みの自分のMCIDを変更します", [edition(true), mcid]],

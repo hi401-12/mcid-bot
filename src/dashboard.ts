@@ -45,18 +45,45 @@ class Problem extends Error {
   status:number;
   constructor(status:number,message:string){ super(message); this.status=status; }
 }
-async function discord(path:string, authorization:string, body?:URLSearchParams|string) {
-  const headers = new Headers();
-  if (authorization) headers.set("Authorization",authorization);
-  if (typeof body==="string") headers.set("Content-Type","application/json");
-  return fetch(api+path,{method:body ? "POST":"GET",headers,body,redirect:"manual",signal:AbortSignal.timeout(8000)});
+// 1回の画面操作で待つ時間を制限し、制限を受けたAPIだけを再試行する。
+function discordClient() {
+  let remainingMs=12000;
+  return async (path:string, authorization:string, body?:URLSearchParams|string) => {
+    const headers = new Headers();
+    if (authorization) headers.set("Authorization",authorization);
+    if (typeof body==="string") headers.set("Content-Type","application/json");
+    for(let attempt=0;;attempt++){
+      const res=await fetch(api+path,{method:body ? "POST":"GET",headers,body,redirect:"manual",signal:AbortSignal.timeout(8000)});
+      if(res.status!==429) return res;
+      const info=await res.json<{retry_after?:number}>().catch(()=>null);
+      const seconds=Math.max(...[Number(res.headers.get("Retry-After")),Number(info?.retry_after)]
+        .filter(n=>Number.isFinite(n)&&n>0),0);
+      const delay=Math.ceil(seconds*1000)+150;
+      if(!seconds || attempt>=2 || delay>remainingMs || body instanceof URLSearchParams) {
+        const wait=seconds ? `${Math.ceil(seconds)}秒以上` : "しばらく";
+        throw new Problem(429,`Discordのアクセス制限中です（HTTP 429）。${wait}待ってから、もう一度操作してください。`);
+      }
+      remainingMs-=delay;
+      await new Promise(resolve=>setTimeout(resolve,delay));
+    }
+  };
+}
+type GuildCommand = {
+  type:number; name:string; description:string; default_member_permissions?:string|null;
+  options?:Array<{type:number;name:string;description:string;required?:boolean;min_length?:number;max_length?:number;
+    choices?:Array<{name:string;value:string|number}>}>;
+};
+// Discordが付与するID・バージョンや、省略される既定値の違いは無視する。
+function commandShape(c:GuildCommand) {
+  return JSON.stringify([c.type,c.name,c.description,c.default_member_permissions??null,
+    (c.options??[]).map(o=>[o.type,o.name,o.description,o.required??false,o.min_length,o.max_length,
+      (o.choices??[]).map(choice=>[choice.name,choice.value])])]);
 }
 async function checked(response:Response) {
-  if (response.status===429) throw new Problem(429,"Discordへのアクセスが集中しています。少し待ってからやり直してください。");
   if (!response.ok) throw new Problem(502,"Discordに接続できませんでした。設定を確認してからもう一度お試しください。");
   return response;
 }
-async function guilds(session:Session) {
+async function guilds(session:Session,discord:ReturnType<typeof discordClient>) {
   const res = await discord("/users/@me/guilds?limit=200","Bearer "+session.access);
   if (res.status===401 || res.status===403) throw new Problem(401,"ログインの有効期限が切れました。再度ログインしてください。");
   const list = await (await checked(res)).json<Guild[]>();
@@ -64,6 +91,7 @@ async function guilds(session:Session) {
 }
 
 export async function dashboard(req:Request,env:Bindings):Promise<Response>{
+  const discord=discordClient();
   const url=new URL(req.url), path=url.pathname;
   const token=env.DISCORD_BOT_TOKEN?.trim();
   const origin=env.DASHBOARD_ORIGIN || "https://mcid-bot.mcidlink.workers.dev";
@@ -128,7 +156,7 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
       if(action==="logout"){ set(cookie(SESSION,"",0));set(cookie(FLOW,"",0));return redirect("/"); }
     }
     // ブラウザの選択値を信用せず、各リクエストでユーザーとアプリ双方の権限を照合。
-    const list=await guilds(session);
+    const list=await guilds(session,discord);
     if(!route) return html(guildList(list),session);
     const id=route[1],guild=list.find(g=>g.id===id);
     if(!guild) throw new Problem(403,"このサーバーを管理する権限がありません。");
@@ -136,14 +164,18 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     const installed=await discord(commands,bot);
     if(installed.status===403 || installed.status===404)
       return html(invite(guild,session.app),session,action?403:200);
-    const existing=await (await checked(installed)).json<{name:string;type:number}[]>();
+    const existing=await (await checked(installed)).json<GuildCommand[]>();
     const defs=definitions(false);
-    const count=defs.filter(d=>existing.some(c=>c.type===1 && c.name===d.name)).length;
+    const current=new Map(existing.filter(c=>c.type===1).map(c=>[c.name,commandShape(c)]));
+    const count=defs.filter(d=>current.has(d.name)).length;
     const base="/servers/"+id;
     if(action==="sync"){
-      for(const command of defs){
+      // 未登録を優先。途中で停止しても、次回は未反映の分だけを送る。
+      const pending=defs.filter(d=>current.get(d.name)!==commandShape(d))
+        .sort((a,b)=>Number(current.has(a.name))-Number(current.has(b.name)));
+      for(const command of pending){
         const response=await discord(commands,bot,JSON.stringify(command));
-        if(!response.ok) throw new Problem(response.status===429?429:502,"コマンドをすべて登録できませんでした。少し待ってから再度同期してください。");
+        if(!response.ok) throw new Problem(502,`/${command.name} の登録に失敗しました（Discord HTTP ${response.status}）。`);
         await response.body?.cancel();
       }
       return redirect(base+"?done=sync");

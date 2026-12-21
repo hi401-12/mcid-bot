@@ -4,10 +4,13 @@ import { Miniflare, Response as Reply } from "miniflare";
 import { build } from "esbuild";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { definitions as commands } from "../src/definitions.mjs";
 
 const origin = "https://mcid-bot.mcidlink.workers.dev";
 let runtime,db,installed=true,permissions="32",challenge;
 const changes=[];
+const attempts=[];
+let intercept;
 const mock=async request=>{
   const u=new URL(request.url);
   assert.equal(u.hostname,"discord.com");
@@ -29,9 +32,17 @@ const mock=async request=>{
   if(path==="/applications/123/guilds/111/commands"){
     if(!installed)return Reply.json({}, {status:403});
     if(request.method==="POST"){
-      changes.push(await request.json());
-      return Reply.json({});
+      const command=await request.json();
+      attempts.push(command.name);
+      const error=intercept?.(command.name);
+      if(error) return error;
+      const index=changes.findIndex(c=>c.type===command.type && c.name===command.name);
+      if(index===-1) changes.push(command);
+      else changes[index]=command;
+      return Reply.json(command);
     }
+    const error=intercept?.("GET");
+    if(error) return error;
     return Reply.json(changes);
   }
   throw new Error("Unexpected API route");
@@ -132,6 +143,69 @@ test("CSRF、他サーバー、権限剥奪時の拒否とコマンド同期",as
   const synced=await (await get("/servers/111?done=sync",cookie)).text();
   assert.match(synced,/7件のコマンドを同期しました/);
   assert.match(synced,/7 \/ 7/);
+});
+function setupSync(t,existing,handler){
+  const original=changes.splice(0,changes.length,...existing);
+  attempts.length=0;
+  intercept=handler;
+  t.after(()=>{intercept=undefined;changes.splice(0,changes.length,...original);attempts.length=0});
+}
+test("6件のサーバーにhelpだけを追加し、再同期時は書き込まない",async t=>{
+  const existing=commands(false).filter(c=>c.name!=="help");
+  for(const c of existing){
+    c.id="567";
+    c.default_member_permissions??=null;
+    for(const option of c.options)if(!option.required)delete option.required;
+  }
+  setupSync(t,[...existing,{type:2,name:"help"},{type:1,name:"other"}]);
+  const {post}=await login();
+  assert.equal((await post("/servers/111/sync")).status,303);
+  assert.deepEqual(attempts,["help"]);
+  delete changes.find(c=>c.name==="help"&&c.type===1).options;
+  assert.equal((await post("/servers/111/sync")).status,303);
+  assert.deepEqual(attempts,["help"]);
+  assert.equal(changes.length,9);
+});
+test("一覧GETと個別POSTの短い429は待って再試行し、成功した分を再送しない",async t=>{
+  const existing=commands(false).slice(0,6);
+  existing[0].options[0].choices[0].name="旧JE";
+  existing[5].default_member_permissions=null;
+  let reads=0;
+  setupSync(t,existing,name=>{
+    if(name==="GET" && ++reads===1)return new Reply("limited",{status:429,headers:{"Retry-After":"0.02"}});
+    if(name==="register" && attempts.length===2)return Reply.json({retry_after:0.02},{status:429});
+  });
+  const {post}=await login();
+  const start=Date.now();
+  assert.equal((await post("/servers/111/sync")).status,303);
+  assert.ok(Date.now()-start>=300);
+  assert.equal(reads,2);
+  assert.deepEqual(attempts,["help","register","register","admin_unregister"]);
+  assert.equal(changes[5].default_member_permissions,"32");
+});
+test("長い429は待ち時間を示し、再開時は残りだけ送信する",async t=>{
+  setupSync(t,commands(false).slice(0,5),name=>name==="help"?
+    Reply.json({retry_after:41.3},{status:429,headers:{"Retry-After":"42"}}):undefined);
+  const {post}=await login();
+  const res=await post("/servers/111/sync");
+  assert.equal(res.status,429);
+  assert.match(await res.text(),/42秒以上/);
+  assert.deepEqual(attempts,["admin_unregister","help"]);
+  intercept=undefined;
+  assert.equal((await post("/servers/111/sync")).status,303);
+  assert.deepEqual(attempts,["admin_unregister","help","help"]);
+});
+test("連続する制限は再試行2回で終了し、その他のエラーは繰り返さない",async t=>{
+  setupSync(t,commands(false).slice(0,6),name=>name==="help"?Reply.json({retry_after:0.01},{status:429}):undefined);
+  const {post}=await login();
+  assert.equal((await post("/servers/111/sync")).status,429);
+  assert.deepEqual(attempts,["help","help","help"]);
+  intercept=name=>name==="help"?Reply.json({message:"private"},{status:400}):undefined;
+  const res=await post("/servers/111/sync");
+  const html=await res.text();
+  assert.match(html,/\/help .*HTTP 400/);
+  assert.doesNotMatch(html,/private/);
+  assert.equal(attempts.length,4);
 });
 test("登録が変更された場合と別サーバーの解除は拒否し、指定した版だけを解除する",async()=>{
   const {post,cookie}=await login();
