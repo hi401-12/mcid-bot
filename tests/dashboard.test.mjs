@@ -1,0 +1,121 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { Miniflare, Response as Reply } from "miniflare";
+import { build } from "esbuild";
+import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+
+const origin = "https://mcid-bot.mcidlink.workers.dev";
+let runtime,db,installed=true,permissions="32",challenge;
+const changes=[];
+const mock=async request=>{
+  const u=new URL(request.url);
+  assert.equal(u.hostname,"discord.com");
+  const path=u.pathname.replace("/api/v10","");
+  if(path==="/oauth2/token"){
+    const form=new URLSearchParams(await request.text());
+    assert.equal(form.get("code"),"example");
+    assert.equal(form.get("redirect_uri"),origin+"/auth/callback");
+    assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),challenge);
+    return Reply.json({access_token:"mock-user-token",scope:"guilds",expires_in:3600});
+  }
+  if(path==="/users/@me/guilds"){
+    assert.equal(request.headers.get("Authorization"),"Bearer mock-user-token");
+    return Reply.json([{id:"111",name:"<Admin>",permissions},{id:"222",name:"Hidden",permissions:"4"},
+      {id:"333",name:"Owner",permissions:"0",owner:true}]);
+  }
+  assert.equal(request.headers.get("Authorization"),"Bot mock-bot-token");
+  if(path==="/applications/@me")return Reply.json({id:"123",verify_key:"public"});
+  if(path==="/applications/123/guilds/111/commands"){
+    if(!installed)return Reply.json({}, {status:403});
+    if(request.method==="POST"){
+      changes.push(await request.json());
+      return Reply.json({});
+    }
+    return Reply.json(changes);
+  }
+  throw new Error("Unexpected API route");
+};
+before(async()=>{
+  const {outputFiles}=await build({entryPoints:["src/index.ts"],format:"esm",bundle:true,minify:true,write:false});
+  runtime=new Miniflare({cf:false,workers:[{
+    config:{name:"dashboard",compatibilityDate:"2026-12-01",manifest:{mainModule:"worker.mjs",modulesRoot:process.cwd(),
+      modules:{"worker.mjs":{type:"esm",contents:outputFiles[0].text}}},
+      env:{DISCORD_PUBLIC_KEY:{type:"text",value:"public"},DISCORD_BOT_TOKEN:{type:"text",value:"mock-bot-token"},DB:{type:"d1",id:"DB"}},
+      exports:{}},dev:{rootPath:process.cwd(),outboundService:{type:"fetcher",handler:mock}}}]});
+  db=await runtime.getD1Database("DB");
+  const sql=readFileSync("migrations/0001_init.sql","utf8").replace(/^--.*$/gm,"");
+  for(const stmt of sql.split(";")) if(stmt.trim())await db.prepare(stmt).run();
+  for (const [guild,edition,name] of [["111","BE","Foo <b>"],["111","JE","Another"],["222","JE","Private"]]){
+    await db.prepare("INSERT INTO registrations VALUES(?,?,?,?,?,?,?,?)").bind(guild,"999",edition,"id",name,name.toLowerCase(),1,"rev").run();
+  }
+});
+after(async()=>{await runtime?.dispose()});
+const get=(path,cookie="")=>runtime.dispatchFetch(origin+path,{redirect:"manual",headers:{cookie}});
+async function begin(){
+  const start=await get("/auth/login");
+  assert.equal(start.status,303);
+  const url=new URL(start.headers.get("Location"));
+  assert.equal(url.origin,"https://discord.com");
+  assert.equal(url.searchParams.get("scope"),"guilds");
+  assert.equal(url.searchParams.get("code_challenge_method"),"S256");
+  challenge=url.searchParams.get("code_challenge");
+  const state=url.searchParams.get("state");
+  return {callback:"/auth/callback?code=example&iss=https%3A%2F%2Fdiscord.com&state="+state,
+    flow:start.headers.get("set-cookie").split(";")[0]};
+}
+async function login(){
+  const {callback,flow}=await begin();
+  const res=await get(callback,flow);
+  assert.equal(res.status,303);
+  const set=res.headers.getSetCookie().find(c=>c.startsWith("__Host-mcid="));
+  assert.match(set,/Secure; HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(set,/mock-user-token|mock-bot-token/);
+  const cookie=set.split(";")[0];
+  const home=await (await get("/",cookie)).text();
+  const csrf=home.match(/name="csrf" value="([^"]+)"/)[1];
+  const post=(path,data={},from=origin)=>runtime.dispatchFetch(origin+path,{redirect:"manual",method:"POST",
+    headers:{cookie,origin:from,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({csrf,...data}).toString()});
+  return {cookie,home,post};
+}
+test("OAuthのstate、発行元、セッションを検証し、非管理サーバーを隠す",async()=>{
+  const {callback,flow}=await begin();
+  assert.equal((await get(callback+"tamper",flow)).status,400);
+  assert.equal((await get(callback.replace("discord.com","invalid.example"),flow)).status,400);
+  assert.equal((await get(callback)).status,400);
+  const {cookie,home,post}=await login();
+  assert.match(home,/&lt;Admin&gt;/);assert.match(home,/Owner/);assert.doesNotMatch(home,/Hidden|mock-user-token|mock-bot-token/);
+  assert.equal((await get("/servers/222",cookie)).status,403);
+  assert.equal((await get("/servers/111",cookie+"oops")).status,303);
+  assert.match((await post("/logout")).headers.get("set-cookie"),/Max-Age=0/);
+});
+test("絞り込みとエスケープ、未導入時は一覧を表示しない",async()=>{
+  const {cookie}=await login();
+  const res=await get("/servers/111?q=foo&edition=BE",cookie);
+  assert.equal(res.status,200);
+  assert.match(res.headers.get("Cache-Control"),/no-store/);
+  const html=await res.text();
+  assert.match(html,/Foo &lt;b&gt;/);assert.doesNotMatch(html,/Another|Private/);
+  installed=false;
+  try{const invite=await (await get("/servers/111",cookie)).text();assert.match(invite,/guild_id=111/);assert.doesNotMatch(invite,/Another|Foo/)}
+  finally{installed=true}
+});
+test("CSRF、他サーバー、権限剥奪時の拒否とコマンド同期",async()=>{
+  const {post}=await login();
+  assert.equal((await post("/servers/111/sync",{},"https://outside.example")).status,403);
+  assert.equal((await post("/servers/111/sync",{csrf:"wrong"})).status,403);
+  assert.equal((await post("/servers/222/sync")).status,403);
+  permissions="0";assert.equal((await post("/servers/111/sync")).status,403);
+  permissions="8";assert.equal(changes.length,0);
+  assert.equal((await post("/servers/111/sync")).status,303);
+  assert.equal(changes.length,6);assert.equal(changes.at(-1).default_member_permissions,"32");
+});
+test("登録が変更された場合と別サーバーの解除は拒否し、指定した版だけを解除する",async()=>{
+  const {post}=await login();
+  const data={user:"999",edition:"JE",revision:"rev"};
+  assert.equal((await post("/servers/222/remove",data)).status,403);
+  assert.equal((await post("/servers/111/remove",{...data,revision:"older"})).status,409);
+  assert.equal((await post("/servers/111/remove",data)).status,303);
+  const remaining=await db.prepare("SELECT mc_name FROM registrations ORDER BY guild_id").all();
+  assert.deepEqual(remaining.results.map(x=>x.mc_name),["Foo <b>","Private"]);
+});

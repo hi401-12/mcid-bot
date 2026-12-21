@@ -6,6 +6,26 @@ Discordサーバーの中で、メンバーが自分のMinecraft ID（MCID）を
 
 > 登録の返信は本人だけに届きます。登録した名前とDiscordアカウントの対応は、同じサーバーのメンバーが検索できます。「確認済み」はAPIでアカウントが見つかったという意味です。登録者がそのアカウントを所有しているかどうかは確認できません。
 
+## Webダッシュボード
+
+[サーバー管理画面を開く](https://mcid-bot.mcidlink.workers.dev/)
+
+1. **Discordでログイン** を押し、参加サーバー一覧へのアクセスを許可します。管理権限のあるサーバーだけが表示されます。
+2. 対象サーバーを選択します。未導入なら招待ボタンから追加し、画面に戻って「再確認」を押します。
+3. 「コマンドを登録」または「コマンドを更新」で、このサーバーの6コマンドを同期できます。ほかのサーバーと、同名でないコマンドには影響しません。サーバーIDやBotトークンを画面に入力する必要はありません。
+4. MCIDまたはDiscord IDで検索できます。JE/BEを選ぶと版別に絞れます。「解除」は確認画面で選択内容を確認した後、指定した1件だけを削除します。
+
+### Bot所有者が初回だけ行う設定
+
+すでにWorkerとD1が稼働していれば、下のWindows向けセットアップは不要です。
+
+- Discord Developer Portal → OAuth2 → Redirects に `https://mcid-bot.mcidlink.workers.dev/auth/callback` を追加して保存します。Interactions Endpoint URL の末尾は引き続き `/interactions` です。
+- Cloudflare → Workers & Pages → mcid-bot → Settings → Runtime variables and secrets で、本番用のSecretとして `DISCORD_BOT_TOKEN` にこのアプリのBotトークンを設定します。チャットやリポジトリに貼らないでください。既存の `DISCORD_PUBLIC_KEY` と D1 の `DB` は維持します。
+- 別のWorkerに設置する場合は環境変数 `DASHBOARD_ORIGIN` に公開元（例 `https://mcid-bot.example.workers.dev`、末尾のスラッシュなし）を設定し、DiscordのRedirectsにも同じ公開元と `/auth/callback` を設定してください。環境変数をダッシュボードから設定した場合は、CLIで再公開する際に `npm.cmd run deploy -- --keep-vars` を使います。
+- OAuth2の認可コードフローで、S256 PKCEとstateを使用します。通常はClient Secret不要です。トークン交換でアプリ側の認証が必要な場合のみ、追加のSecret `DISCORD_CLIENT_SECRET` に対応しています。閲覧用の認証情報は最大30分、暗号化されたHttpOnly Cookieに保持します。ログアウトでブラウザから削除します。Botトークンを再発行した場合はWorkerのSecretを更新し、再ログインしてください。
+- 「管理者による初期設定が必要です」と出たら本番用Secretの設定を確認します。ログイン時にリダイレクト先のエラーが出る場合は、Discordに登録したURLとの完全一致を確認します。サーバーが出ない場合は、Discordでログインしたアカウントと「サーバー管理」権限を確認します。
+- 既存のコマンド機能はダッシュボードのログイン設定がなくても利用できます。Discordから取得する権限は操作のたびに検証します。サーバーに対するコマンド取得権限がない場合、登録一覧を表示しません。
+
 ## Windowsで初めて使うとき
 
 必要なものは [Node.js](https://nodejs.org/)（24.12以上のLTS推奨）、[Cloudflare](https://dash.cloudflare.com/)、[Discord Developer Portal](https://discord.com/developers/applications) です。Bot専用の新しいDiscordアプリを使ってください。
@@ -88,7 +108,7 @@ notepad.exe .env
 npm.cmd run commands
 ```
 
-6件の「登録完了」が出たら、Discordの対象サーバーで `/` を入力してください。Botトークンはコマンド登録のときだけ使用します。登録が済んだら `.env` のトークン欄を空にしてもBotは動きます。WorkerにはBotトークンを渡しません。
+6件の「登録完了」が出たら、Discordの対象サーバーで `/` を入力してください。PCから登録するだけなら、Botトークンを使うのは登録時のみです。登録が済んだら `.env` のトークン欄を空にしてもBotは動きます。Webダッシュボードを使う場合は別途Workerに上記のSecretを設定します。
 
 複数サーバーに導入する場合は `DISCORD_GUILD_ID=` を空にしてグローバル登録します。テスト用のサーバー登録とグローバル登録は別枠です。両方を同時に使うと同名のコマンドが残ることがあります。登録スクリプトは対象の範囲で同名のコマンドだけを作成・更新します。
 
@@ -128,6 +148,11 @@ npm.cmd run commands
 
 | ファイル | 役割 |
 | --- | --- |
+| [src/dashboard.ts](src/dashboard.ts) | Discordログイン・権限判定・サーバー別のコマンド同期と登録管理 |
+| [src/views.ts](src/views.ts)・[src/styles.ts](src/styles.ts) | ダッシュボードの画面、イラスト、スマホ対応 |
+| [src/definitions.mjs](src/definitions.mjs) | ダッシュボードとPC登録スクリプトで共用するコマンド定義 |
+| [tests/dashboard.test.mjs](tests/dashboard.test.mjs) | OAuth、サーバー分離、権限変更、解除のテスト |
+| [register-server.cmd](register-server.cmd) | Windowsからサーバー限定のコマンドを手動登録 |
 | [src/index.ts](src/index.ts) | Ed25519署名検証、PING応答、再送対策、遅延応答、結果の送信 |
 | [src/commands.ts](src/commands.ts) | 6コマンド、権限チェック、D1の登録・検索・解除 |
 | [src/profiles.ts](src/profiles.ts) | `lookupProfile` にAPI通信を集約。タイムアウト、キャッシュ、利用上限 |

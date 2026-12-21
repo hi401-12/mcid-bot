@@ -1,7 +1,7 @@
 import { execute } from "./commands.ts";
 import type { Interaction } from "./model.ts";
 
-type Bindings = { DB: D1Database; DISCORD_PUBLIC_KEY: string };
+import { dashboard, type Bindings } from "./dashboard.ts";
 const hexBytes = (s: string) => Uint8Array.from(s.match(/../g)!, v => parseInt(v, 16));
 
 async function verify(request: Request, key: string, body: ArrayBuffer) {
@@ -58,7 +58,7 @@ async function finish(db: D1Database, i: Interaction) {
 
 export default {
   async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
-    if (new URL(request.url).pathname !== "/interactions") return new Response("Not Found", { status: 404 });
+    if (new URL(request.url).pathname !== "/interactions") return dashboard(request, env);
     if (request.method !== "POST") return new Response("POST only", { status: 405 });
     const body = await request.arrayBuffer();
     if (!await verify(request, env.DISCORD_PUBLIC_KEY, body)) return new Response("Unauthorized", { status: 401 });
