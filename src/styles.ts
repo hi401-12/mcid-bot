@@ -62,7 +62,20 @@ button:hover{background:#edf6f4}button:disabled{cursor:progress;opacity:.65}
 dialog{width:min(92%,440px);color:var(--ink);border:none;border-radius:18px;padding:26px}dialog::backdrop{background:#10262f70}
 dialog p{font-size:14px;margin:14px 0 22px;overflow-wrap:anywhere}dialog form{text-align:right}
 [hidden]{display:none!important}
+.setup{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:start}
+.setup>div{min-width:0}.setup select{display:block;width:100%;margin:6px 0 18px}
+.setup label{display:block;font-size:14px;font-weight:650}.setup details{border-top:1px solid var(--line);margin-top:24px;padding-top:16px}
+.setup summary{cursor:pointer;color:#a33145;margin-bottom:12px}.setup input{width:auto;min-height:auto}
+.setup .danger{margin-top:15px}.channel{display:inline-block;overflow-wrap:anywhere;margin-bottom:12px}
+.mock{padding:24px;border-radius:16px;background:#262933;color:white}
+.mock h2{margin:18px 0 6px}.mock p,.mock small{color:#d4d8e6}.mock p{font-size:14px}.mock small{font-size:13px}
+.mock>div{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:8px}
+.mock span{padding:7px 12px;background:#515663;border-radius:7px;font-weight:650;font-size:14px}
+.mock .s1{background:#5260df}.mock .s3{background:#14784f}.mock .s4{background:#b6384e}
+.mock small:last-child{margin-top:18px}
 @media(max-width:780px){
+ .setup{grid-template-columns:1fr}.mock{padding:16px}.mock span{font-size:12px;padding:7px}
+ .sync a.btn{margin-top:14px;width:100%}
  nav{height:66px}main{padding:28px 0}.tag{font-size:10px}.hero{grid-template-columns:1fr;max-width:530px;margin:auto;border-radius:22px}
  .scene{grid-row:1;height:210px}.art{height:216px;width:auto}.intro{padding:28px 25px}.intro p{font-size:14px;margin-bottom:22px}.intro h1{margin-bottom:13px}.intro small{text-align:center}.login{width:100%}
  .metrics{grid-template-columns:1fr 1fr;row-gap:16px;padding:18px}.metrics>div:nth-child(3){border:0;padding:0}.metrics b{font-size:26px}

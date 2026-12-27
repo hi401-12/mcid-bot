@@ -42,7 +42,7 @@ export function helpResponse(permissions?: string): Response {
       embeds: [{
         title: "MCID Bot ｜ コマンド一覧",
         color: 0x06745f,
-        description: "`JE` はJava版、`BE` は統合版です。\n例の名前は自分のMCIDや検索したい名前に置き換えてください。\n登録した名前はこのサーバー内で検索できます。",
+        description: "`JE` はJava版、`BE` は統合版です。\n例の名前は自分のMCIDや検索したい名前に置き換えてください。\n登録パネルがある場合は、ボタンから登録・変更・解除・自分の登録確認ができます。ボタンの返信は自分だけに見えます。\n登録した名前はこのサーバー内で検索できます。",
         fields,
         footer: { text: "未確認 ＝ Geyserに記録がない統合版の名前 ｜ データ提供: mcprofiles.me" }
       }]

@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { Miniflare, Response as MFResponse } from "miniflare";
 import { build } from "esbuild";
+import { panelMessage } from "../src/panel.ts";
+import { panelSchema } from "../src/panel-admin.ts";
 import { execute } from "../src/commands.ts";
 import { lookupProfile, reserve } from "../src/profiles.ts";
 import { definitions, register } from "../scripts/register-commands.mjs";
@@ -31,6 +33,7 @@ before(async () => {
         resolvePatch?.(patch);
         return MFResponse.json({});
       }
+      if(new URL(req.url).pathname==="/api/bedrock") return MFResponse.json({profile:{known:false}});
       return MFResponse.json(je());
     } } }
   }]});
@@ -242,4 +245,75 @@ test("/help はサーバー管理と管理者の両方に全コマンドと使�
     assert.ok(JSON.stringify(embed).length<6000);
     assert.equal(reply.data.flags,64);
   }
+});
+
+const panelKey="abc123".repeat(4);
+function button(action,extra={}){
+  const custom_id=panelMessage(panelKey).components.flatMap(row=>row.components)
+    .find(c=>c.custom_id.endsWith(":"+action)).custom_id;
+  return {...payload(""),type:3,channel_id:"44",message:{id:"55"},data:{custom_id,component_type:2},...extra};
+}
+async function submit(action,values){
+  const i=button(action);
+  const {type,data}=await (await signed(i)).json();
+  assert.equal(type,9);
+  assert.ok(data.title.length<46);
+  const components=data.components.map(({type,component:c})=>{
+    assert.equal(type,18);
+    const v=values[c.custom_id];
+    return {type,component:{type:c.type,custom_id:c.custom_id,...(c.type===3?{values:[v]}:{value:v})}};
+  });
+  return {...i,type:5,data:{custom_id:data.custom_id,components}};
+}
+let interaction=2000;
+async function fromPanel(i){
+  const done=new Promise(resolve=>{resolvePatch=resolve});
+  const ack=await (await signed({...i,id:String(interaction++)})).json();
+  assert.deepEqual(ack,{type:5,data:{flags:64}});
+  const [method,url,response]=await done;
+  assert.equal(method,"PATCH");
+  assert.match(url,/webhooks\/123\/test\/messages\/@original$/);
+  assert.deepEqual(response.allowed_mentions.parse,[]);
+  return response.content;
+}
+async function panelFixture(){
+  globalThis.fetch=realFetch;
+  await db.prepare(panelSchema).run();
+  await db.prepare("INSERT OR REPLACE INTO registration_panels VALUES ('11','44','55',?,0)").bind(panelKey).run();
+}
+test("パネルの5ボタン、署名検証、JE/BE登録・非公開の自分確認・編集と重複防止", {timeout:12000}, async()=>{
+  await panelFixture();
+  assert.equal((await signed(button("JE"),true)).status,401);
+  const jeSubmit=await submit("JE",{mcid:"Alpha"});
+  assert.match(await fromPanel(jeSubmit),/Alpha.*登録しました/);
+  assert.equal((await get()).mc_id,uuid);
+  assert.match(await fromPanel(jeSubmit),/登録済み/);
+  assert.match(await fromPanel({...jeSubmit,member:{user:{id:"2"}}}),/<@1>/);
+  assert.match(await fromPanel(await submit("BE",{mcid:"Mikan Sky"})),/Mikan Sky.*未確認/);
+  assert.match(await fromPanel(button("show")),/JE: .*Alpha.*BE: .*Mikan Sky/);
+  assert.match(await fromPanel(await submit("edit",{mcid:"Other Name",edition:"BE"})),/Other Name.*登録/);
+  assert.equal((await get("1","BE")).mc_name,"Other Name");
+  assert.match(await fromPanel(await submit("remove",{edition:"BE"})),/BE.*解除/);
+  assert.equal(await get("1","BE"),null);
+  assert.ok(await get());
+  await fromPanel(await submit("BE",{mcid:"Sky"}));
+  assert.match(await fromPanel(await submit("remove",{edition:"both"})),/JE \/ BE.*解除/);
+  assert.equal(await get(),null);
+  assert.equal(await get("1","BE"),null);
+});
+test("パネルは版の省略・空入力・別サーバー・古いフォーム・別の投稿を拒否", {timeout:10000},async()=>{
+  await panelFixture();
+  await fromPanel(await submit("JE",{mcid:"Alpha"}));
+  for(const i of [await submit("remove",{}),await submit("remove",{edition:"invalid"}),
+    await submit("JE",{mcid:"  "}),{...button("JE"),data:{custom_id:"admin_unregister",component_type:2}}]){
+    const res=await (await signed(i)).json();
+    assert.equal(res.type,4);
+    assert.equal(res.data.flags,64);
+  }
+  const removal=await submit("remove",{edition:"both"});
+  for(const extra of [{guild_id:"99"},{channel_id:"09"},{message:{id:"88"}}])
+    assert.match(await fromPanel({...removal,...extra}),/利用できません/);
+  await db.prepare("DELETE FROM registration_panels").run();
+  assert.match(await fromPanel(removal),/利用できません/);
+  assert.ok(await get());
 });

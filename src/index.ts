@@ -1,3 +1,4 @@
+import { panelAction, panelActive } from "./panel.ts";
 import { helpResponse } from "./help.ts";
 import { execute } from "./commands.ts";
 import type { Interaction } from "./model.ts";
@@ -40,7 +41,7 @@ async function reply(i: Interaction, content: string) {
   console.error("Discordへの応答を送信できませんでした。");
 }
 
-async function finish(db: D1Database, i: Interaction) {
+async function finish(db: D1Database, i: Interaction, panelKey?:string) {
   let message: string;
   try {
     const now = Date.now();
@@ -49,7 +50,9 @@ async function finish(db: D1Database, i: Interaction) {
       db.prepare("INSERT OR IGNORE INTO interactions(id,seen) VALUES (?,?)").bind(i.id, now)
     ]);
     if (!claim.meta.changes) return;
-    message = await execute(db, i);
+    message = panelKey && !await panelActive(db,i,panelKey)
+      ? "このパネルは利用できません。最新の登録パネルを開いてください。"
+      : await execute(db, i);
   } catch {
     console.error("コマンドの処理に失敗しました。D1の設定と移行状況を確認してください。");
     message = "処理に失敗しました。しばらくしてからもう一度試してください。";
@@ -67,10 +70,17 @@ export default {
     try { i = JSON.parse(new TextDecoder().decode(body)); }
     catch { return new Response("Bad Request", { status: 400 }); }
     if (i?.type === 1) return Response.json({ type: 1 });
-    if (i?.type !== 2 || !i.data?.name || !i.token || !i.id || !/^\d+$/.test(i.application_id))
+    if (![2,3,5].includes(i?.type) || !i.token || !i.id || !/^\d+$/.test(i.application_id))
       return new Response("Bad Request", { status: 400 });
     if (!i.guild_id || !i.member?.user?.id)
       return Response.json({ type: 4, data: { flags: 64, content: "サーバー内で実行してください。" } });
+    if(i.type!==2){
+      const result=panelAction(i);
+      if(result instanceof Response) return result;
+      ctx.waitUntil(finish(env.DB,result.command,result.key));
+      return Response.json({type:5,data:{flags:64}});
+    }
+    if(!i.data?.name) return new Response("Bad Request",{status:400});
     if (i.data.name === "help") return helpResponse(i.member.permissions);
     const isPublic = ["mcid", "whois"].includes(i.data.name);
     ctx.waitUntil(finish(env.DB, i));

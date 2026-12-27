@@ -5,9 +5,13 @@ export type Registration = Profile & {
 };
 export type Interaction = {
   id: string; application_id: string; token: string; type: number;
-  guild_id?: string;
+  guild_id?: string; channel_id?: string; message?: { id:string };
   member?: { user?: { id: string }; permissions?: string };
-  data?: { name: string; options?: { name: string; value: string }[] };
+  data?: {
+    name?: string; options?: { name: string; value: string }[];
+    custom_id?:string; component_type?:number;
+    components?:{type:number;component?:{type:number;custom_id:string;value?:string;values?:string[]}}[];
+  };
 };
 // サーバー管理（32）または管理者（8）
 export function canManageGuild(permissions?: string): boolean {

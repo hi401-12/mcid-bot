@@ -10,7 +10,8 @@ const origin = "https://mcid-bot.mcidlink.workers.dev";
 let runtime,db,installed=true,permissions="32",challenge;
 const changes=[];
 const attempts=[];
-let intercept;
+let intercept, panelError;
+const posted=[];
 const mock=async request=>{
   const u=new URL(request.url);
   assert.equal(u.hostname,"discord.com");
@@ -44,6 +45,19 @@ const mock=async request=>{
     const error=intercept?.("GET");
     if(error) return error;
     return Reply.json(changes);
+  }
+  if(path==="/guilds/111/channels")return Reply.json([
+    {id:"44",guild_id:"111",name:"登録 <test>",type:0,position:1},
+    {id:"45",guild_id:"111",name:"お知らせ",type:5,position:2},
+    {id:"46",guild_id:"111",name:"VC",type:2,position:3},
+    {id:"47",guild_id:"222",name:"Elsewhere",type:0,position:0}
+  ]);
+  if(path==="/channels/44/messages"||path==="/channels/44/messages/55"){
+    const body=request.method==="DELETE"?null:await request.json();
+    posted.push({path,method:request.method,body});
+    if(panelError)return panelError();
+    if(!body)return new Reply(null,{status:204});
+    return Reply.json({id:"55",channel_id:"44"});
   }
   throw new Error("Unexpected API route");
 };
@@ -215,4 +229,56 @@ test("登録が変更された場合と別サーバーの解除は拒否し、�
   assert.equal((await post("/servers/111/remove",data)).status,303);
   const remaining=await db.prepare("SELECT mc_name FROM registrations ORDER BY guild_id").all();
   assert.deepEqual(remaining.results.map(x=>x.mc_name),["Foo <b>","Private"]);
+});
+
+const panels="/servers/111/panel";
+test("サーバーと権限を再検証。パネル二重設置防止、同じ投稿を更新・削除してもMCIDは維持",async()=>{
+  const {cookie,post}=await login();
+  const pre=await (await get(panels,cookie)).text();
+  assert.match(pre,/登録 &lt;test&gt;/);
+  assert.doesNotMatch(pre,/Elsewhere|value="46"/);
+  const create=(channel="44")=>post(panels+"/create",{channel});
+  assert.equal((await post("/servers/222/panel/create",{channel:"44"})).status,403);
+  assert.equal((await post(panels+"/create",{channel:"44",csrf:"wrong"})).status,403);
+  permissions="0";
+  assert.equal((await create()).status,403);
+  permissions="32";
+  for(const id of ["46","47","99"])assert.equal((await create(id)).status,400);
+  assert.equal(posted.length,0);
+  const start=await db.prepare("SELECT * FROM registrations").all();
+  const results=await Promise.all([create(),create()]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[303,409]);
+  assert.equal(posted.length,1);
+  const body=posted[0].body;
+  assert.equal(body.enforce_nonce,true);
+  assert.deepEqual(body.allowed_mentions.parse,[]);
+  assert.equal(body.components.flatMap(x=>x.components).length,5);
+  const key=body.nonce;
+  assert.match(await (await get(panels,cookie)).text(),/discord.com\/channels\/111\/44\/55/);
+  assert.equal((await post(panels+"/update",{key:"old"})).status,409);
+  assert.equal((await post(panels+"/update",{key,channel:"47"})).status,303);
+  assert.equal(posted[1].method,"PATCH");
+  assert.equal(posted[1].path,"/channels/44/messages/55");
+  assert.equal((await post(panels+"/delete",{key})).status,400);
+  assert.equal((await post(panels+"/delete",{key,confirm:"yes"})).status,303);
+  assert.equal(posted[2].method,"DELETE");
+  assert.deepEqual((await db.prepare("SELECT * FROM registrations").all()).results,start.results);
+});
+test("送信権限不足や一時障害から再試行でき、Discordで消えたパネルは再設置できる",async t=>{
+  t.after(()=>{panelError=undefined});
+  const {post}=await login();
+  const create=()=>post(panels+"/create",{channel:"44"});
+  panelError=()=>Reply.json({code:50013},{status:403});
+  assert.equal((await create()).status,403);
+  panelError=()=>Reply.json({},{status:502});
+  assert.equal((await create()).status,502);
+  const key=posted.at(-1).body.nonce;
+  panelError=undefined;
+  assert.equal((await create()).status,303);
+  assert.equal(posted.at(-1).body.nonce,key);
+  panelError=()=>Reply.json({code:10008},{status:404});
+  assert.match((await post(panels+"/update",{key})).headers.get("Location"),/done=missing/);
+  panelError=undefined;
+  assert.equal((await create()).status,303);
+  assert.notEqual(posted.at(-1).body.nonce,key);
 });

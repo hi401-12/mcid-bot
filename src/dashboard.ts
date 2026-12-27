@@ -1,6 +1,8 @@
 import { canManageGuild } from "./model.ts";
 import { definitions } from "./definitions.mjs";
-import { page, login, errorBox, guildList, invite, manager, type Guild, type Item } from "./views.ts";
+import { discordClient, Problem } from "./discord.ts";
+import { loadPanel, changePanel } from "./panel-admin.ts";
+import { panelView, page, login, errorBox, guildList, invite, manager, type Guild, type Item } from "./views.ts";
 
 export type Bindings = {
   DB: D1Database;
@@ -14,7 +16,7 @@ type Pending = { state: string; verifier: string; app: string; until: number };
 const SESSION = "__Host-mcid";
 const FLOW = "__Host-mcid-flow";
 const enc = new TextEncoder();
-const api = "https://discord.com/api/v10";
+
 const base64url = (a: Uint8Array) => btoa(String.fromCharCode(...a)).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 const cookie = (name:string, data:string, age:number) =>
@@ -40,33 +42,6 @@ async function open<T extends Session|Pending>(req:Request,token:string,name:str
     const data = JSON.parse(new TextDecoder().decode(clear));
     return data.until > Date.now() ? data : null;
   } catch { return null; }
-}
-class Problem extends Error {
-  status:number;
-  constructor(status:number,message:string){ super(message); this.status=status; }
-}
-// 1回の画面操作で待つ時間を制限し、制限を受けたAPIだけを再試行する。
-function discordClient() {
-  let remainingMs=12000;
-  return async (path:string, authorization:string, body?:URLSearchParams|string) => {
-    const headers = new Headers();
-    if (authorization) headers.set("Authorization",authorization);
-    if (typeof body==="string") headers.set("Content-Type","application/json");
-    for(let attempt=0;;attempt++){
-      const res=await fetch(api+path,{method:body ? "POST":"GET",headers,body,redirect:"manual",signal:AbortSignal.timeout(8000)});
-      if(res.status!==429) return res;
-      const info=await res.json<{retry_after?:number}>().catch(()=>null);
-      const seconds=Math.max(...[Number(res.headers.get("Retry-After")),Number(info?.retry_after)]
-        .filter(n=>Number.isFinite(n)&&n>0),0);
-      const delay=Math.ceil(seconds*1000)+150;
-      if(!seconds || attempt>=2 || delay>remainingMs || body instanceof URLSearchParams) {
-        const wait=seconds ? `${Math.ceil(seconds)}秒以上` : "しばらく";
-        throw new Problem(429,`Discordのアクセス制限中です（HTTP 429）。${wait}待ってから、もう一度操作してください。`);
-      }
-      remainingMs-=delay;
-      await new Promise(resolve=>setTimeout(resolve,delay));
-    }
-  };
 }
 type GuildCommand = {
   type:number; name:string; description:string; default_member_permissions?:string|null;
@@ -112,10 +87,10 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
   const set=(value:string)=>headers.append("Set-Cookie",value);
   try{
     if(url.origin!==origin) return new Response("Not Found",{status:404});
-    const route=path.match(/^\/servers\/(\d{1,20})(?:\/(sync|remove))?$/);
+    const route=path.match(/^\/servers\/(\d{1,20})(?:\/(sync|remove|panel|panel\/(?:create|update|delete)))?$/);
     if(!route && !["/","/auth/login","/auth/callback","/logout"].includes(path))
       return new Response("Not Found",{status:404});
-    const action=route?.[2] || (path==="/logout" ? "logout" : "");
+    const action=route?.[2]==="panel"?"":route?.[2] || (path==="/logout" ? "logout" : "");
     if(req.method!==(action?"POST":"GET")) return new Response("Method Not Allowed",{status:405,headers});
     if(!token) return html(login("管理者による初期設定が必要です。"),undefined,path==="/"?200:503);
     const bot="Bot "+token;
@@ -160,6 +135,13 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     if(!route) return html(guildList(list),session);
     const id=route[1],guild=list.find(g=>g.id===id);
     if(!guild) throw new Problem(403,"このサーバーを管理する権限がありません。");
+    const base="/servers/"+id;
+    if(route[2]?.startsWith("panel")){
+      const state=await loadPanel(env.DB,id,discord,bot);
+      if(!action) return html(panelView(guild,session.csrf,state,url.searchParams.get("done")),session);
+      const result=await changePanel(env.DB,id,discord,bot,state,action,form);
+      return redirect(base+"/panel?done="+result);
+    }
     const commands=`/applications/${session.app}/guilds/${id}/commands`;
     const installed=await discord(commands,bot);
     if(installed.status===403 || installed.status===404)
@@ -168,7 +150,6 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     const defs=definitions(false);
     const current=new Map(existing.filter(c=>c.type===1).map(c=>[c.name,commandShape(c)]));
     const count=defs.filter(d=>current.has(d.name)).length;
-    const base="/servers/"+id;
     if(action==="sync"){
       // 未登録を優先。途中で停止しても、次回は未反映の分だけを送る。
       const pending=defs.filter(d=>current.get(d.name)!==commandShape(d))

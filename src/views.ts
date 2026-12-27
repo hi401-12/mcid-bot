@@ -1,3 +1,5 @@
+import type { PanelState } from "./panel-admin.ts";
+import { panelButtons } from "./panel.ts";
 import { styles } from "./styles.ts";
 
 export type Guild={id:string;name:string;icon:string|null;owner:boolean;permissions:string};
@@ -97,6 +99,8 @@ export function manager(g:Guild,csrf:string,count:number,total:number,stats:Reco
     <section class="metrics">${metric("登録メンバー",stats.members,"人")}${metric("Java版",stats.java,"件")}${metric("統合版",stats.total-stats.java,"件")}${metric("未確認の統合版",stats.unknown,"件")}</section>
     <section class="sync"><div><strong>スラッシュコマンド　${count} / ${total}</strong><small>このサーバーの${total}コマンドを登録・更新します。</small></div>
     <form method="post" id="sync" action="${base}/sync">${csrfField(csrf)}<button class="btn">${count>0?"コマンドを更新":"コマンドを登録"}</button></form></section>
+    <section class="sync"><div><strong>MCID登録パネル</strong><small>チャンネルに登録・確認用のボタンを設置できます。</small></div>
+    <a class="btn" href="${base}/panel">パネルを管理 ${arrow}</a></section>
     <section class="panel records"><h2>MCID一覧</h2>
     <form class="filters" method="get" action="${base}"><input type="search" name="q" maxlength="64" placeholder="MCID または Discord ID" aria-label="登録を検索" value="${esc(q)}">
     <select name="edition" aria-label="版を絞り込む"><option value="">すべての版</option>${["JE","BE"].map(e=>`<option ${e===edition?"selected":""}>${e}</option>`).join("")}</select>
@@ -109,4 +113,38 @@ export function manager(g:Guild,csrf:string,count:number,total:number,stats:Reco
     <div class="pager">${offset>0?`<a href="${esc(pager(-1))}">前へ</a>`:""}<span>${offset/20+1} ページ</span>${rows.length>20?`<a href="${esc(pager(1))}">次へ</a>`:""}</div>
     <small>確認済みはAPIでの存在確認を示します。アカウントの所有者までは確認していません。</small></section>
     <dialog><h2>登録を解除しますか？</h2><strong></strong><p></p><form method="dialog"><button>キャンセル</button> <button type="button" class="danger" data-confirm>解除する</button></form></dialog>`;
+}
+
+export function panelView(g:Guild,csrf:string,{panel,channels}:PanelState,done:string|null){
+  const base="/servers/"+g.id, path=base+"/panel";
+  const channel=channels.find(c=>c.id===panel?.channel_id);
+  const message=done==="created"?"登録パネルを設置しました。":done==="updated"?"同じメッセージを更新しました。":
+    done==="deleted"?"パネルを削除しました。メンバーの登録は残っています。":
+    done==="missing"?"Discordでパネルが削除されていたため、設置情報を解除しました。":"";
+  const hidden=csrfField(csrf)+(panel?`<input type="hidden" name="key" value="${esc(panel.panel_key)}">`:"");
+  const choices=channels.filter(c=>!panel||c.id===panel.channel_id);
+  const preview=panelButtons.map(row=>`<div>${row.map(([,label,style])=>`<span class="s${style}">${label}</span>`).join("")}</div>`).join("");
+  return `<a class="back" href="${base}">← ${esc(g.name)} に戻る</a>
+    <div class="title"><h1>MCID登録パネル</h1><span class="pill ${panel?.message_id?"JE":"BE"}">${panel?.message_id?"設置済み":"未設置"}</span></div>
+    ${message?`<p class="notice" role="status">${message}</p>`:""}
+    <section class="panel setup"><div><h2>${panel?.message_id?"設置先":"チャンネルを選択"}</h2>
+    ${panel?.message_id?`
+      <a class="channel" href="https://discord.com/channels/${g.id}/${panel.channel_id}/${panel.message_id}" target="_blank" rel="noreferrer"># ${esc(channel?.name??"設置先を確認")} ↗</a>
+      <p>更新すると、設置済みのメッセージに最新の内容を反映します。</p>
+      <form method="post" action="${path}/update">${hidden}<button class="btn">パネルを更新</button></form>
+      <details><summary>パネルの削除・移動</summary>
+      <p>別の場所に移すには、削除してから設置し直してください。登録済みのMCIDは残ります。</p>
+      <form method="post" action="${path}/delete">${hidden}
+      <label><input type="checkbox" required name="confirm" value="yes"> パネルのメッセージを削除する</label>
+      <button class="danger">パネルを削除</button></form></details>`:`
+      <p>登録パネルはサーバーに1枚設置できます。Botにチャンネルの閲覧とメッセージ送信を許可してください。</p>
+      ${panel?"<p>前回の設置結果を確認できませんでした。同じチャンネルで再試行してください。</p>":""}
+      ${choices.length?`<form method="post" action="${path}/create">${hidden}
+        <label>設置先<select required name="channel"><option value="">チャンネルを選択</option>
+        ${choices.map(c=>`<option value="${c.id}"># ${esc(c.name)}${channels.some(x=>x.id!==c.id&&x.name===c.name)?" ("+c.id+")":""}</option>`).join("")}</select></label>
+        <button class="btn">パネルを設置</button></form>`:"<p>設置できるテキストチャンネルがありません。</p>"}`}
+    </div><div class="mock"><small>Discordでの表示イメージ</small>
+      <h2>Minecraft ID 登録</h2><p>遊んでいる版のボタンを押して、自分のMCIDを入力してください。</p>
+      ${preview}<small>ボタンの返信は本人だけに表示されます。登録したMCIDはサーバー内で検索できます。</small>
+    </div></section>`;
 }
