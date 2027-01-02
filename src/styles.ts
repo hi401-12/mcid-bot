@@ -73,7 +73,17 @@ dialog p{font-size:14px;margin:14px 0 22px;overflow-wrap:anywhere}dialog form{te
 .mock span{padding:7px 12px;background:#515663;border-radius:7px;font-weight:650;font-size:14px}
 .mock .s1{background:#5260df}.mock .s3{background:#14784f}.mock .s4{background:#b6384e}
 .mock small:last-child{margin-top:18px}
+.roles{align-items:start}.roles fieldset{padding:0;margin:0;border:0;min-width:0}
+.roles legend{font-weight:750;font-size:21px;margin-bottom:18px;padding:0}
+.roles strong{font-size:15px}.roles select{margin-bottom:20px}
+.ignore-list,#people{max-height:225px;overflow:auto;margin:12px 0 22px;padding:6px;border:1px solid var(--line);border-radius:12px}
+.ignore-list label{display:flex;align-items:center;gap:9px;cursor:pointer;padding:6px;border-radius:7px;overflow-wrap:anywhere;font-weight:500}
+.ignore-list label:hover{background:#edf6f4}.ignore-list input{width:17px;height:17px;flex:none;accent-color:var(--green)}
+#people{list-style:none;font-size:14px}#people:empty{display:none}#people li{padding:7px;overflow-wrap:anywhere}
+#people li+li{border-top:1px solid var(--line)}#progress{overflow-wrap:anywhere}
+.roles .btn{width:100%;margin-bottom:6px}.role-help{font-size:14px;margin-top:20px}
 @media(max-width:780px){
+ .roles .panel{width:100%}.roles{gap:15px}
  .setup{grid-template-columns:1fr}.mock{padding:16px}.mock span{font-size:12px;padding:7px}
  .sync a.btn{margin-top:14px;width:100%}
  nav{height:66px}main{padding:28px 0}.tag{font-size:10px}.hero{grid-template-columns:1fr;max-width:530px;margin:auto;border-radius:22px}

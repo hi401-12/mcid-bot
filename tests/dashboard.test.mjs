@@ -1,3 +1,4 @@
+import {roleFixture,member,message} from "./role-fixture.mjs";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { Miniflare, Response as Reply } from "miniflare";
@@ -10,7 +11,7 @@ const origin = "https://mcid-bot.mcidlink.workers.dev";
 let runtime,db,installed=true,permissions="32",challenge;
 const changes=[];
 const attempts=[];
-let intercept, panelError;
+let intercept, panelError, rolesMock, roleScope=false;
 const posted=[];
 const mock=async request=>{
   const u=new URL(request.url);
@@ -21,13 +22,14 @@ const mock=async request=>{
     assert.equal(form.get("code"),"example");
     assert.equal(form.get("redirect_uri"),origin+"/auth/callback");
     assert.equal(createHash("sha256").update(form.get("code_verifier")).digest("base64url"),challenge);
-    return Reply.json({access_token:"mock-user-token",scope:"guilds",expires_in:3600});
+    return Reply.json({access_token:"mock-user-token",scope:roleScope?"guilds guilds.members.read":"guilds",expires_in:3600});
   }
   if(path==="/users/@me/guilds"){
     assert.equal(request.headers.get("Authorization"),"Bearer mock-user-token");
     return Reply.json([{id:"111",name:"<Admin>",permissions},{id:"222",name:"Hidden",permissions:"4"},
       {id:"333",name:"Owner",permissions:"0",owner:true}]);
   }
+  if(rolesMock && /^\/(guilds|channels|users)\//.test(path))return rolesMock.handle(request,path,u);
   assert.equal(request.headers.get("Authorization"),"Bot mock-bot-token");
   if(path==="/applications/@me")return Reply.json({id:"123",verify_key:"public"});
   if(path==="/applications/123/guilds/111/commands"){
@@ -78,11 +80,11 @@ before(async()=>{
 after(async()=>{await runtime?.dispose()});
 const get=(path,cookie="")=>runtime.dispatchFetch(origin+path,{redirect:"manual",headers:{cookie}});
 async function begin(){
-  const start=await get("/auth/login");
+  const start=await get(roleScope?"/auth/login?unposted=111":"/auth/login");
   assert.equal(start.status,303);
   const url=new URL(start.headers.get("Location"));
   assert.equal(url.origin,"https://discord.com");
-  assert.equal(url.searchParams.get("scope"),"guilds");
+  assert.equal(url.searchParams.get("scope"),roleScope?"guilds guilds.members.read":"guilds");
   assert.equal(url.searchParams.get("code_challenge_method"),"S256");
   challenge=url.searchParams.get("code_challenge");
   const state=url.searchParams.get("state");
@@ -100,7 +102,7 @@ async function login(){
   const home=await (await get("/",cookie)).text();
   const csrf=home.match(/name="csrf" value="([^"]+)"/)[1];
   const post=(path,data={},from=origin)=>runtime.dispatchFetch(origin+path,{redirect:"manual",method:"POST",
-    headers:{cookie,origin:from,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({csrf,...data}).toString()});
+    headers:{cookie,origin:from,"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams(Object.entries({csrf,...data}).flatMap(([k,v])=>[v].flat().map(x=>[k,x]))).toString()});
   return {cookie,home,post};
 }
 test("OAuthのstate、発行元、セッションを検証し、非管理サーバーを隠す",async()=>{
@@ -281,4 +283,144 @@ test("送信権限不足や一時障害から再試行でき、Discordで消え�
   panelError=undefined;
   assert.equal((await create()).status,303);
   assert.notEqual(posted.at(-1).body.nonce,key);
+});
+
+const target="/servers/333/unposted";
+const filterInput={channel:"44",role:"50",ignore:["51","52"]};
+const confirm=ticket=>({ticket,confirm:"yes"});
+async function setupRoles(t){
+  rolesMock=roleFixture();
+  t.after(()=>{rolesMock=undefined;roleScope=false;permissions="32"});
+  const {post,cookie}=await login();
+  const preview=(fields={})=>post(target+"/preview",{...filterInput,...fields});
+  const apply=(ticket,fields={})=>post(target+"/apply",{...confirm(ticket),...fields});
+  return {state:rolesMock,post,cookie,preview,apply};
+}
+test("未投稿者のプレビューと手動付与。投稿・返信・Bot・審査中・付与済み・複数除外を区別",async t=>{
+  const {state,cookie,preview,apply}=await setupRoles(t);
+  const html=await (await get(target,cookie)).text();
+  assert.match(html,/&lt;未投稿&gt;/);
+  assert.doesNotMatch(html,/<未投稿>/);
+  const job=await (await preview()).json();
+  assert.equal(job.phase,"review");
+  assert.deepEqual(job.people,[["2","user2"],["9","user9"]]);
+  assert.equal(job.excluded,4);
+  assert.equal(job.already,1);
+  assert.deepEqual(state.writes,[]);
+  assert.match(await (await get(target,cookie)).text(),/value="52" checked/);
+  assert.doesNotMatch((await db.prepare("SELECT state FROM unposted_runs WHERE ticket=?").bind(job.ticket).first()).state,/not stored/);
+  const out=await (await apply(job.ticket,{role:"55",user:"1"})).json();
+  assert.equal(out.granted,2);
+  assert.deepEqual(state.writes,[["2","50"],["9","50"]]);
+  assert.equal((await apply(job.ticket)).status,409);
+  const next=await (await preview()).json();
+  assert.equal(next.total,0);
+  assert.equal(next.ticket,"");
+});
+test("未投稿者の確定後に投稿・除外・脱退した人を再確認し、新規参加者は付与しない",async t=>{
+  const {state,preview,apply}=await setupRoles(t);
+  state.members.push(member(10),member(11));
+  const job=await (await preview()).json();
+  state.messages.unshift(message(92,2));
+  state.members.find(m=>m.user.id==="9").roles.push("51");
+  state.members=state.members.filter(m=>m.user.id!=="10");
+  state.members.push(member(12));
+  const result=await (await apply(job.ticket)).json();
+  assert.equal(result.skipped,3);
+  assert.deepEqual(state.writes,[["11","50"]]);
+});
+test("1000人超・500件超の古い投稿・複数バッチ・途中の実行と二重送信",async t=>{
+  const {state,preview,apply,post}=await setupRoles(t);
+  state.members=Array.from({length:1008},(_,i)=>member(i+1000,i<1000?["51"]:[]));
+  state.messages=Array.from({length:513},(_,i)=>message(8000-i,i===512?2000:1000));
+  let step=await (await preview()).json();
+  assert.equal(step.phase,"history");
+  assert.equal((await apply(step.ticket)).status,409);
+  step=await (await preview()).json();
+  step=await (await post(target+"/scan",{ticket:step.ticket})).json();
+  assert.equal(step.phase,"review");
+  assert.equal(step.total,7);
+  assert.equal(step.messages,513);
+  assert.equal(step.members,1008);
+  assert.deepEqual(state.writes,[]);
+  const replies=await Promise.all([apply(step.ticket),apply(step.ticket)]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  step=await replies.find(r=>r.ok).json();
+  assert.equal(step.phase,"granting");
+  assert.equal((await (await apply(step.ticket)).json()).granted,7);
+  assert.equal(state.writes.length,7);
+  assert.ok(!state.writes.some(([id])=>id==="2000"));
+});
+test("履歴権限の上書き・取得失敗・不正な指定・管理ロールは付与前に拒否",async t=>{
+  const {state,preview,apply,post}=await setupRoles(t);
+  for(const role of ["333","53","54","55","56","57","999"])
+    assert.equal((await preview({role})).status,403);
+  assert.equal((await preview({ignore:["99"]})).status,400);
+  assert.equal((await preview({ignore:"50"})).status,400);
+  assert.equal((await preview({channel:"45"})).status,403);
+  assert.equal((await preview({csrf:"fake"})).status,403);
+  assert.equal((await post("/servers/222/unposted/preview",filterInput)).status,403);
+  const job=await (await preview()).json();
+  state.channels[0].permission_overwrites=[{type:0,id:"333",deny:"65536",allow:"0"}];
+  assert.equal((await apply(job.ticket)).status,403);
+  assert.equal((await preview()).status,403);
+  state.channels[0].permission_overwrites.push({type:0,id:"56",allow:"65536",deny:"0"});
+  assert.equal((await preview()).status,200);
+  state.channels[0].permission_overwrites.push({type:1,id:"123",deny:"1024",allow:"0"});
+  assert.equal((await preview()).status,403);
+  state.channels[0].permission_overwrites=[];
+  state.fail=(_,p)=>p.endsWith("/members")?Reply.json({},{status:403}):undefined;
+  assert.match((await (await preview()).json()).error,/Server Members Intent/);
+  state.fail=(_,p)=>p.endsWith("/messages")?Reply.json({},{status:503}):undefined;
+  assert.equal((await preview()).status,502);
+  state.fail=undefined;
+  state.bot.roles=[];
+  assert.equal((await preview()).status,403);
+  assert.deepEqual(state.writes,[]);
+});
+test("確認ボタン、同じログイン、未失効のチケットが必要。付与失敗時に中断",async t=>{
+  const {state,preview,apply,post}=await setupRoles(t);
+  state.messages=[];
+  const first=await (await preview()).json();
+  assert.equal(first.total,4);
+  const other=await login();
+  assert.equal((await other.post(target+"/apply",confirm(first.ticket))).status,409);
+  assert.equal((await post(target+"/apply",{ticket:first.ticket})).status,409);
+  const second=await (await preview()).json();
+  await db.prepare("UPDATE unposted_runs SET expires=0 WHERE ticket=?").bind(second.ticket).run();
+  assert.equal((await apply(second.ticket)).status,409);
+  const third=await (await preview()).json();
+  state.fail=(req,path)=>req.method==="PUT"&&path.includes("/members/2/")?Reply.json({},{status:403}):undefined;
+  const out=await (await apply(third.ticket)).json();
+  assert.equal(out.phase,"done");
+  assert.equal(out.granted,1);
+  assert.equal(out.failed,1);
+  assert.match(out.stop,/403/);
+  assert.deepEqual(state.writes,[["1","50"]]);
+});
+test("オーナー以外は追加のOAuth認可とロール順位を検証し、権限剥奪後は拒否",async t=>{
+  const {state,cookie}=await setupRoles(t);
+  const base="/servers/111/unposted";
+  assert.equal((await get(base,cookie)).status,403);
+  permissions="268435488";
+  assert.match(await (await get(base,cookie)).text(),/Discordで権限を確認/);
+  roleScope=true;
+  const admin=await login();
+  assert.equal((await admin.post(base+"/preview",{...filterInput,role:"58"})).status,403);
+  const check=await (await admin.post(base+"/preview",filterInput)).json();
+  assert.equal(check.phase,"review");
+  state.actor.roles=[];
+  assert.equal((await admin.post(base+"/apply",confirm(check.ticket))).status,403);
+  assert.deepEqual(state.writes,[]);
+});
+test("付与の直前に権限が変わった場合、または履歴が突然空になった場合は処理を止める",async t=>{
+  const {state,preview,apply}=await setupRoles(t);
+  const first=await (await preview()).json();
+  state.roles.find(r=>r.id==="50").permissions="8";
+  assert.equal((await apply(first.ticket)).status,403);
+  state.roles.find(r=>r.id==="50").permissions="0";
+  const second=await (await preview()).json();
+  state.messages=[];
+  assert.equal((await apply(second.ticket)).status,502);
+  assert.deepEqual(state.writes,[]);
 });

@@ -1,3 +1,6 @@
+import { loadOptions, mayAssign } from "./role-permissions.ts";
+import { initUnposted, settings, unpostedStep } from "./unposted.ts";
+import { unpostedView } from "./unposted-view.ts";
 import { canManageGuild } from "./model.ts";
 import { definitions } from "./definitions.mjs";
 import { discordClient, Problem } from "./discord.ts";
@@ -11,8 +14,8 @@ export type Bindings = {
   DISCORD_CLIENT_SECRET?: string;
   DASHBOARD_ORIGIN?: string;
 };
-type Session = { access: string; app: string; csrf: string; until: number };
-type Pending = { state: string; verifier: string; app: string; until: number };
+type Session = { memberRead?: boolean; access: string; app: string; csrf: string; until: number };
+type Pending = { roleGuild?: string; state: string; verifier: string; app: string; until: number };
 const SESSION = "__Host-mcid";
 const FLOW = "__Host-mcid-flow";
 const enc = new TextEncoder();
@@ -74,7 +77,7 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
   const nonce=random();
   const headers=new Headers({
     "Cache-Control":"private, no-store", "Referrer-Policy":"no-referrer","X-Content-Type-Options":"nosniff",
-    "X-Frame-Options":"DENY","Content-Security-Policy":`default-src 'none'; img-src 'self' data: https://cdn.discordapp.com; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+    "X-Frame-Options":"DENY","Content-Security-Policy":`default-src 'none'; ${/^\/servers\/\d+\/unposted$/.test(path)?"connect-src 'self'; ":""}img-src 'self' data: https://cdn.discordapp.com; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
   });
   const html=(content:string,session?:Session,status=200)=>{
     // no-referrer では通常のフォーム送信でも Origin が null になる。
@@ -85,12 +88,15 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
   };
   const redirect=(dest:string)=>{ headers.set("Location",dest);return new Response(null,{status:303,headers}); };
   const set=(value:string)=>headers.append("Set-Cookie",value);
+  const json=(data:unknown,status=200)=>Response.json(data,{status,headers});
+  let roleRequest=false;
   try{
     if(url.origin!==origin) return new Response("Not Found",{status:404});
-    const route=path.match(/^\/servers\/(\d{1,20})(?:\/(sync|remove|panel|panel\/(?:create|update|delete)))?$/);
+    const route=path.match(/^\/servers\/(\d{1,20})(?:\/(sync|remove|unposted(?:\/(?:preview|scan|apply))?|panel|panel\/(?:create|update|delete)))?$/);
     if(!route && !["/","/auth/login","/auth/callback","/logout"].includes(path))
       return new Response("Not Found",{status:404});
-    const action=route?.[2]==="panel"?"":route?.[2] || (path==="/logout" ? "logout" : "");
+    const action=(route?.[2]==="panel"||route?.[2]==="unposted")?"":route?.[2] || (path==="/logout" ? "logout" : "");
+    roleRequest=action.startsWith("unposted/");
     if(req.method!==(action?"POST":"GET")) return new Response("Method Not Allowed",{status:405,headers});
     if(!token) return html(login("管理者による初期設定が必要です。"),undefined,path==="/"?200:503);
     const bot="Bot "+token;
@@ -100,8 +106,10 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
         throw new Problem(503,"DiscordアプリとBotの設定が一致しません。");
       const verifier=random(), state=random();
       const challenge=base64url(new Uint8Array(await crypto.subtle.digest("SHA-256",enc.encode(verifier))));
-      set(await seal(token,FLOW,{verifier,state,app:app.id,until:Date.now()+300000},300));
-      const params=new URLSearchParams({client_id:app.id,response_type:"code",scope:"guilds",redirect_uri:callback,
+      const dest=url.searchParams.get("unposted")||"";
+      const roleGuild=/^\d{1,20}$/.test(dest)?dest:undefined;
+      set(await seal(token,FLOW,{roleGuild,verifier,state,app:app.id,until:Date.now()+300000},300));
+      const params=new URLSearchParams({client_id:app.id,response_type:"code",scope:roleGuild?"guilds guilds.members.read":"guilds",redirect_uri:callback,
         state,code_challenge:challenge,code_challenge_method:"S256"});
       return redirect("https://discord.com/oauth2/authorize?"+params);
     }
@@ -117,15 +125,18 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
       const answer=await res.json<{access_token:string;expires_in:number;scope:string}>();
       const ttl=Math.min(1800,Math.floor(answer.expires_in));
       if(!answer.access_token||!(ttl>0)||!answer.scope?.split(" ").includes("guilds")) throw new Problem(401,"サーバー一覧へのアクセスを許可してください。");
-      set(await seal(token,SESSION,{app:flow.app,csrf:random(),access:answer.access_token,until:Date.now()+ttl*1000},ttl));
-      return redirect("/");
+      const memberRead=answer.scope.split(" ").includes("guilds.members.read");
+      if(flow.roleGuild&&!memberRead) throw new Problem(403,"ロール情報の読み取りを許可してください。");
+      set(await seal(token,SESSION,{memberRead,app:flow.app,csrf:random(),access:answer.access_token,until:Date.now()+ttl*1000},ttl));
+      return redirect(flow.roleGuild?"/servers/"+flow.roleGuild+"/unposted":"/");
     }
     const session=await open<Session>(req,token,SESSION);
+    if(!session&&roleRequest) return json({error:"ログインし直してから、対象者を再確認してください。"},401);
     if(!session) return path==="/" ? html(login()) : redirect("/");
     let form=new URLSearchParams();
     if(action){
       if(req.headers.get("Origin")!==origin || req.headers.get("Content-Type")?.split(";")[0]!=="application/x-www-form-urlencoded" ||
-          Number(req.headers.get("Content-Length"))>4096) throw new Problem(403,"送信元を確認できませんでした。トップからサーバーを選び直して、もう一度操作してください。");
+          Number(req.headers.get("Content-Length"))>(roleRequest?12000:4096)) throw new Problem(403,"送信元を確認できませんでした。トップからサーバーを選び直して、もう一度操作してください。");
       form=new URLSearchParams(await req.text());
       if(form.get("csrf")!==session.csrf) throw new Problem(403,"ログイン情報と画面が一致しません。トップからサーバーを選び直してください。");
       if(action==="logout"){ set(cookie(SESSION,"",0));set(cookie(FLOW,"",0));return redirect("/"); }
@@ -136,6 +147,20 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
     const id=route[1],guild=list.find(g=>g.id===id);
     if(!guild) throw new Problem(403,"このサーバーを管理する権限がありません。");
     const base="/servers/"+id;
+    if(route[2]?.startsWith("unposted")){
+      if(!mayAssign(guild)) throw new Problem(403,"この機能にはロールの管理権限が必要です。");
+      if(!guild.owner&&!session.memberRead){
+        if(roleRequest) throw new Problem(403,"ロール情報へのアクセスを許可してください。");
+        return html(`<section class="panel"><h1>未投稿者へのロール付与</h1>
+          <p>付与できるロールの順位とチャンネルの閲覧権限を確認するため、あなた自身のサーバー内のメンバー情報を読み取ります。</p>
+          <a class="btn" href="/auth/login?unposted=${id}">Discordで権限を確認</a></section>`,session);
+      }
+      const context={guild,bot,discord,access:session.access};
+      const options=await loadOptions(context);
+      if(!action||action==="unposted/preview") await initUnposted(env.DB);
+      if(!action) return html(unpostedView(guild,session.csrf,options,await settings(env.DB,id)),session);
+      return json(await unpostedStep(env.DB,context,options,session.csrf,action.split("/")[1],form));
+    }
     if(route[2]?.startsWith("panel")){
       const state=await loadPanel(env.DB,id,discord,bot);
       if(!action) return html(panelView(guild,session.csrf,state,url.searchParams.get("done")),session);
@@ -189,6 +214,7 @@ export async function dashboard(req:Request,env:Bindings):Promise<Response>{
   }catch(e){
     const err=e instanceof Problem?e:new Problem(503,"データを取得できませんでした。時間をおいてやり直してください。");
     if(err.status===401) set(cookie(SESSION,"",0));
+    if(roleRequest) return json({error:err.message},err.status);
     return html(errorBox(err.message),undefined,err.status);
   }
 }

@@ -1,11 +1,12 @@
 import type { PanelState } from "./panel-admin.ts";
 import { panelButtons } from "./panel.ts";
+import { unpostedScript } from "./unposted-script.ts";
 import { styles } from "./styles.ts";
 
 export type Guild={id:string;name:string;icon:string|null;owner:boolean;permissions:string};
 export type Item={mc_name:string;discord_id:string;edition:string;revision:string;verified:number};
-const esc=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
-const csrfField=(s:string)=>`<input type="hidden" name="csrf" value="${esc(s)}">`;
+export const esc=(s:string)=>s.replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+export const csrfField=(s:string)=>`<input type="hidden" name="csrf" value="${esc(s)}">`;
 const logo=`<svg viewBox="0 0 40 42" width="36" height="38" aria-hidden="true"><path fill="#0b6659" d="M1 11L20 1l19 10v20L20 41 1 31z"/><path fill="#64dc99" d="M1 11L20 1l19 10-19 10z"/><path fill="#18967d" d="M1 11l19 10v20L1 31z"/><path fill="#eefefa" d="M6 19l4 2v5l-4-2zm7 4l4 2v5l-4-2zM23 25l11-6v5l-11 6z"/></svg>`;
 const arrow=`<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>`;
 const discord=`<svg width="23" height="20" aria-hidden="true" viewBox="0 0 24 20"><path fill="white" d="M5 2 9 1l1 2h4l1-2 4 1q4 6 4 13l-5 3-2-2 2-1q-6 2-12 0l2 1-2 2-5-3Q1 8 5 2"/><g fill="#5561de"><ellipse cx="8" cy="10" rx="1.8" ry="2.2"/><ellipse cx="16" cy="10" rx="1.8" ry="2.2"/></g></svg>`;
@@ -42,6 +43,7 @@ export function page(content:string,nonce:string,csrf?:string){
   <body><header><nav><a href="/" class="brand">${logo}MCID Bot</a>${csrf?`<form action="/logout" method="post">${csrfField(csrf)}<button class="muted">ログアウト</button></form>`:'<span class="tag">Java &nbsp; / &nbsp; Bedrock</span>'}</nav></header>
   <main>${content}</main><footer><span>MCID Bot</span><span>データ提供: <a href="https://mcprofiles.me" rel="noreferrer">mcprofiles.me</a></span></footer>
   <script nonce="${nonce}">
+  ${content.includes('id="unposted"')?unpostedScript:""}
   const search=document.querySelector('#filter');
   if(search)search.addEventListener('input',()=>{
     let n=0;for(const a of document.querySelectorAll('.guild')){a.hidden=!a.textContent.toLowerCase().includes(search.value.toLowerCase().trim());if(!a.hidden)n++}
@@ -54,7 +56,7 @@ export function page(content:string,nonce:string,csrf?:string){
     dialog.querySelector('[data-confirm]').onclick=()=>btn.form.requestSubmit();
     dialog.showModal();
   };
-  for(const f of document.forms)if(f.method==='post')f.addEventListener('submit',()=>{
+  for(const f of document.forms)if(f.method==='post'&&f.id!=='unposted')f.addEventListener('submit',()=>{
     for(const b of f.querySelectorAll('button'))b.disabled=true;
     if(f.id==='sync')f.querySelector('button').textContent='同期中…';
     if(dialog?.open)dialog.querySelector('[data-confirm]').disabled=true;
@@ -101,6 +103,8 @@ export function manager(g:Guild,csrf:string,count:number,total:number,stats:Reco
     <form method="post" id="sync" action="${base}/sync">${csrfField(csrf)}<button class="btn">${count>0?"コマンドを更新":"コマンドを登録"}</button></form></section>
     <section class="sync"><div><strong>MCID登録パネル</strong><small>チャンネルに登録・確認用のボタンを設置できます。</small></div>
     <a class="btn" href="${base}/panel">パネルを管理 ${arrow}</a></section>
+    <section class="sync"><div><strong>未投稿者へのロール付与</strong><small>投稿履歴と除外ロールを確認し、対象者に手動で付与します。</small></div>
+    <a class="btn" href="${base}/unposted">対象者を確認 ${arrow}</a></section>
     <section class="panel records"><h2>MCID一覧</h2>
     <form class="filters" method="get" action="${base}"><input type="search" name="q" maxlength="64" placeholder="MCID または Discord ID" aria-label="登録を検索" value="${esc(q)}">
     <select name="edition" aria-label="版を絞り込む"><option value="">すべての版</option>${["JE","BE"].map(e=>`<option ${e===edition?"selected":""}>${e}</option>`).join("")}</select>
