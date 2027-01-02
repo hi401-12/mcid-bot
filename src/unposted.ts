@@ -105,9 +105,14 @@ async function recheckPosts(ctx:Access,j:Job){
   }
   throw stale();
 }
+export const ROLE_INTERVAL_MS=1200;
+const waitForMember=()=>new Promise<void>(resolve=>setTimeout(resolve,ROLE_INTERVAL_MS));
+
 async function grant(ctx:Access,j:Job){
   j.phase="granting";
   const before=Object.keys(j.people).length;
+  // 6人ごとの境界でも間隔を空け、待機中の投稿を再確認に含める。
+  await waitForMember();
   await recheckPosts(ctx,j);
   const ids=Object.keys(j.people);
   j.skipped+=before-ids.length;
@@ -115,6 +120,8 @@ async function grant(ctx:Access,j:Job){
   let stop="";
   for(const id of ids.slice(0,6)){
     try{
+      // 除外ロールや付与済みの判定には待機後の情報を使う。
+      if(id!==ids[0]) await waitForMember();
       const path=`/guilds/${ctx.guild.id}/members/${id}`;
       const res=await ctx.discord(path,ctx.bot);
       if(res.status===404) j.skipped++;
@@ -124,7 +131,7 @@ async function grant(ctx:Access,j:Job){
         if(m?.user?.id!==id) throw incomplete();
         if(filter(m,j.config)) j.skipped++;
         else{
-          const put=await ctx.discord(path+"/roles/"+j.config.role,ctx.bot,undefined,"PUT");
+          const put=await ctx.discord(path+"/roles/"+j.config.role,ctx.bot,undefined,"PUT",ROLE_INTERVAL_MS);
           if(put.status===204) j.granted++;
           else if(put.status===404 && (await put.json<{code?:number}>().catch(()=>null))?.code===10007) j.skipped++;
           else throw new Problem(502,`ロールを付与できませんでした（Discord HTTP ${put.status}）。権限とロールの順位を確認してください。`);

@@ -343,12 +343,17 @@ test("1000人超・500件超の古い投稿・複数バッチ・途中の実行�
   assert.equal(step.messages,513);
   assert.equal(step.members,1008);
   assert.deepEqual(state.writes,[]);
+  const putTimes=[];
+  state.fail=req=>{if(req.method==="PUT")putTimes.push(performance.now())};
   const replies=await Promise.all([apply(step.ticket),apply(step.ticket)]);
   assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
   step=await replies.find(r=>r.ok).json();
   assert.equal(step.phase,"granting");
   assert.equal((await (await apply(step.ticket)).json()).granted,7);
   assert.equal(state.writes.length,7);
+  assert.equal(putTimes.length,7);
+  // 6人目から次のリクエストの7人目までを含める。計測の誤差は20msまで許容。
+  for(let i=1;i<putTimes.length;i++) assert.ok(putTimes[i]-putTimes[i-1]>=1180);
   assert.ok(!state.writes.some(([id])=>id==="2000"));
 });
 test("履歴権限の上書き・取得失敗・不正な指定・管理ロールは付与前に拒否",async t=>{
@@ -423,4 +428,33 @@ test("付与の直前に権限が変わった場合、または履歴が突然�
   state.messages=[];
   assert.equal((await apply(second.ticket)).status,502);
   assert.deepEqual(state.writes,[]);
+});
+test("付与の429は最低1.2秒とDiscordの指定の長い方を待ち、成功済みの人には再送しない",async t=>{
+  const {state,preview,apply}=await setupRoles(t);
+  const job=await (await preview()).json();
+  const times=[];
+  state.fail=(req,path)=>{
+    if(req.method!=="PUT"||!path.includes("/members/9/"))return;
+    times.push(performance.now());
+    if(times.length===1)return Reply.json({retry_after:0.01},{status:429});
+    if(times.length===2)return Reply.json({retry_after:0.01},{status:429,headers:{"Retry-After":"1.6"}});
+  };
+  const out=await (await apply(job.ticket)).json();
+  assert.equal(out.granted,2);
+  assert.deepEqual(state.writes,[["2","50"],["9","50"]]);
+  assert.equal(times.length,3);
+  assert.ok(times[1]-times[0]>=1180);
+  assert.ok(times[2]-times[1]>=1600);
+});
+test("長い429では付与を停止し、再確認で未付与の人だけを表示する",async t=>{
+  const {state,preview,apply}=await setupRoles(t);
+  const job=await (await preview()).json();
+  state.fail=(req,path)=>req.method==="PUT"&&path.includes("/members/9/")?
+    Reply.json({retry_after:45},{status:429}):undefined;
+  const out=await (await apply(job.ticket)).json();
+  assert.equal(out.phase,"done");
+  assert.match(out.stop,/429.*45秒/);
+  assert.equal(out.granted,1);
+  assert.deepEqual(state.writes,[["2","50"]]);
+  assert.deepEqual((await (await preview()).json()).people,[["9","user9"]]);
 });

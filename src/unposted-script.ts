@@ -1,3 +1,5 @@
+import { ROLE_INTERVAL_MS } from "./unposted.ts";
+
 // 実行中のみ、同じ画面で次のページ・次の対象者を処理する。確認から付与には自動で進まない。
 export const unpostedScript=`
 {
@@ -33,7 +35,7 @@ export const unpostedScript=`
     const params=new URLSearchParams(new FormData(form));
     const csrf=params.get('csrf');
     busy=field.disabled=grant.disabled=true;
-    const msg=apply?'付与中です。画面を閉じずにお待ちください。':'メンバーと投稿履歴を確認しています。';
+    const msg=apply?'付与中です（1人あたり${ROLE_INTERVAL_MS/1000}秒以上）。画面を閉じずにお待ちください。':'メンバーと投稿履歴を確認しています。';
     if(!apply)reset();
     progress.textContent=msg;
     let done=0;

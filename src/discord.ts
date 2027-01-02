@@ -6,7 +6,7 @@ export class Problem extends Error {
 // 1回の画面操作で待つ時間を制限し、制限を受けたAPIだけを再試行する。
 export function discordClient() {
   let remainingMs=12000;
-  return async (path:string, authorization:string, body?:URLSearchParams|string, method=body?"POST":"GET") => {
+  return async (path:string, authorization:string, body?:URLSearchParams|string, method=body?"POST":"GET", minRetryMs=0) => {
     const headers = new Headers();
     if (authorization) headers.set("Authorization",authorization);
     if (typeof body==="string") headers.set("Content-Type","application/json");
@@ -16,7 +16,7 @@ export function discordClient() {
       const info=await res.json<{retry_after?:number}>().catch(()=>null);
       const seconds=Math.max(...[Number(res.headers.get("Retry-After")),Number(info?.retry_after)]
         .filter(n=>Number.isFinite(n)&&n>0),0);
-      const delay=Math.ceil(seconds*1000)+150;
+      const delay=Math.max(minRetryMs,Math.ceil(seconds*1000)+150);
       if(!seconds || attempt>=2 || delay>remainingMs || body instanceof URLSearchParams) {
         const wait=seconds ? `${Math.ceil(seconds)}秒以上` : "しばらく";
         throw new Problem(429,`Discordのアクセス制限中です（HTTP 429）。${wait}待ってから、もう一度操作してください。`);
